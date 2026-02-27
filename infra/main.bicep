@@ -1,5 +1,5 @@
 // Azure Incident Response Agent - Infrastructure
-// Deploys: Log Analytics + App Insights + App Service (sample app) + Container App (agent)
+// Deploys: Log Analytics + App Insights + (optional) App Service + Container App + Alerts
 
 targetScope = 'resourceGroup'
 
@@ -12,6 +12,9 @@ param uniqueSuffix string = uniqueString(resourceGroup().id)
 @description('Environment name')
 @allowed(['dev', 'staging', 'prod'])
 param environment string = 'dev'
+
+@description('Deploy compute resources (App Service, Container Apps, Alerts). Set false when subscription has no VM quota.')
+param deployCompute bool = false
 
 // ============================================================
 // Log Analytics Workspace
@@ -54,14 +57,14 @@ resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
 }
 
 // ============================================================
-// App Service Plan (Free tier - for sample app)
+// App Service Plan (for sample app) — only when deployCompute=true
 // ============================================================
-resource appServicePlan 'Microsoft.Web/serverfarms@2022-09-01' = {
+resource appServicePlan 'Microsoft.Web/serverfarms@2022-09-01' = if (deployCompute) {
   name: 'asp-sample-${uniqueSuffix}'
   location: location
   sku: {
-    name: 'F1'
-    tier: 'Free'
+    name: 'B1'
+    tier: 'Basic'
   }
   kind: 'linux'
   properties: {
@@ -76,7 +79,7 @@ resource appServicePlan 'Microsoft.Web/serverfarms@2022-09-01' = {
 // ============================================================
 // Sample "Break Me" Web App (generates telemetry for the agent)
 // ============================================================
-resource sampleApp 'Microsoft.Web/sites@2022-09-01' = {
+resource sampleApp 'Microsoft.Web/sites@2022-09-01' = if (deployCompute) {
   name: 'app-breakme-${uniqueSuffix}'
   location: location
   properties: {
@@ -109,7 +112,7 @@ resource sampleApp 'Microsoft.Web/sites@2022-09-01' = {
 // ============================================================
 // Container Apps Environment (for the agent)
 // ============================================================
-resource containerAppEnv 'Microsoft.App/managedEnvironments@2023-05-01' = {
+resource containerAppEnv 'Microsoft.App/managedEnvironments@2023-05-01' = if (deployCompute) {
   name: 'cae-incident-${uniqueSuffix}'
   location: location
   properties: {
@@ -132,7 +135,7 @@ resource containerAppEnv 'Microsoft.App/managedEnvironments@2023-05-01' = {
 // ============================================================
 
 // Alert: HTTP 5xx error rate > 5%
-resource alertHttpErrors 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+resource alertHttpErrors 'Microsoft.Insights/metricAlerts@2018-03-01' = if (deployCompute) {
   name: 'alert-http-5xx-${uniqueSuffix}'
   location: 'global'
   properties: {
@@ -166,7 +169,7 @@ resource alertHttpErrors 'Microsoft.Insights/metricAlerts@2018-03-01' = {
 }
 
 // Alert: High response time > 3 seconds
-resource alertLatency 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+resource alertLatency 'Microsoft.Insights/metricAlerts@2018-03-01' = if (deployCompute) {
   name: 'alert-latency-${uniqueSuffix}'
   location: 'global'
   properties: {
@@ -206,6 +209,6 @@ output logAnalyticsWorkspaceId string = logAnalytics.properties.customerId
 output logAnalyticsResourceId string = logAnalytics.id
 output appInsightsConnectionString string = appInsights.properties.ConnectionString
 output appInsightsInstrumentationKey string = appInsights.properties.InstrumentationKey
-output sampleAppUrl string = 'https://${sampleApp.properties.defaultHostName}'
-output sampleAppName string = sampleApp.name
-output containerAppEnvId string = containerAppEnv.id
+output sampleAppUrl string = deployCompute ? 'https://${sampleApp.properties.defaultHostName}' : 'http://localhost:8000'
+output sampleAppName string = deployCompute ? sampleApp.name : 'local-dev'
+output containerAppEnvId string = deployCompute ? containerAppEnv.id : 'not-deployed'
