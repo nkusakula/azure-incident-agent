@@ -12,7 +12,7 @@ import os
 import sys
 
 # Copilot SDK imports
-from copilot import CopilotClient, define_tool
+from copilot import CopilotClient, SessionConfig, define_tool
 from pydantic import BaseModel, Field
 
 # Local imports
@@ -231,25 +231,27 @@ async def main():
     try:
         # Create a session with our tools and system prompt
         session = await client.create_session(
-            model=config.agent.model,
-            system_message=SYSTEM_PROMPT,
-            tools=[
-                tool_list_alerts,
-                tool_run_kql,
-                tool_get_exceptions,
-                tool_get_failed_requests,
-                tool_get_dependency_failures,
-                tool_performance_overview,
-                tool_exception_details,
-                tool_latency_trend,
-                tool_correlate,
-            ],
-            mcp_servers={
-                "github": {
-                    "type": "http",
-                    "url": "https://api.githubcopilot.com/mcp/",
-                }
-            },
+            SessionConfig(
+                model=config.agent.model,
+                system_message=SYSTEM_PROMPT,
+                tools=[
+                    tool_list_alerts,
+                    tool_run_kql,
+                    tool_get_exceptions,
+                    tool_get_failed_requests,
+                    tool_get_dependency_failures,
+                    tool_performance_overview,
+                    tool_exception_details,
+                    tool_latency_trend,
+                    tool_correlate,
+                ],
+                mcp_servers={
+                    "github": {
+                        "type": "http",
+                        "url": "https://api.githubcopilot.com/mcp/",
+                    }
+                },
+            )
         )
 
         logger.info(f"Session created with model: {config.agent.model}")
@@ -275,18 +277,22 @@ async def main():
 
             def on_event(event):
                 if event.type.value == "assistant.message_delta":
-                    text = event.data.content if hasattr(event.data, 'content') else str(event.data)
-                    print(text, end="", flush=True)
-                    response_parts.append(text)
+                    text = event.data.delta_content or event.data.content or ""
+                    if text:
+                        print(text, end="", flush=True)
+                        response_parts.append(text)
                 elif event.type.value == "assistant.message":
                     pass  # Final message
                 elif event.type.value == "session.idle":
                     done.set()
-                elif event.type.value == "tool.executing":
-                    tool_name = getattr(event.data, 'name', 'unknown')
+                elif event.type.value == "tool.execution_start":
+                    tool_name = event.data.tool_name or event.data.mcp_tool_name or 'unknown'
                     print(f"\n  ⚙️  Running tool: {tool_name}...", end="", flush=True)
-                elif event.type.value == "tool.completed":
+                elif event.type.value == "tool.execution_complete":
                     print(" ✅", end="", flush=True)
+                elif event.type.value == "session.error":
+                    error_msg = event.data.message or event.data.error or 'Unknown error'
+                    print(f"\n  ❌ Error: {error_msg}", flush=True)
 
             session.on(on_event)
             await session.send({"prompt": user_input})

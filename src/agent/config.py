@@ -4,6 +4,13 @@ Azure Incident Response Agent - Configuration
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Load .env from project root (two levels up from src/agent/)
+_env_path = Path(__file__).resolve().parent.parent.parent / ".env"
+load_dotenv(_env_path)
 
 
 @dataclass

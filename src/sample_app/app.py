@@ -24,20 +24,34 @@ from datetime import datetime
 from flask import Flask, jsonify, request
 
 # Azure Monitor OpenTelemetry integration
+logging.basicConfig(level=logging.INFO)
+_logger = logging.getLogger(__name__)
+
 try:
     from azure.monitor.opentelemetry import configure_azure_monitor
 
     conn_str = os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING")
     if conn_str:
-        configure_azure_monitor(connection_string=conn_str)
-        logging.info("Application Insights configured successfully")
+        configure_azure_monitor(
+            connection_string=conn_str,
+            logger_name=__name__,
+        )
+        _logger.info("Application Insights configured successfully")
     else:
-        logging.warning("No APPLICATIONINSIGHTS_CONNECTION_STRING found")
+        _logger.warning("No APPLICATIONINSIGHTS_CONNECTION_STRING found")
 except ImportError:
-    logging.warning("azure-monitor-opentelemetry not installed, telemetry disabled")
+    _logger.warning("azure-monitor-opentelemetry not installed, telemetry disabled")
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
+
+# Explicitly instrument Flask (belt and suspenders)
+try:
+    from opentelemetry.instrumentation.flask import FlaskInstrumentor
+    FlaskInstrumentor().instrument_app(app)
+    _logger.info("Flask explicitly instrumented with OpenTelemetry")
+except Exception as e:
+    _logger.warning(f"Explicit Flask instrumentation failed: {e}")
 
 # In-memory store to simulate memory leak
 _memory_store = []
@@ -177,4 +191,4 @@ def intermittent():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=False)

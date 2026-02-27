@@ -1,7 +1,7 @@
 # Project Progress & Continuation Guide
 
-> Last updated: Feb 26, 2026
-> Status: **Scaffolding complete — ready for Azure deployment & testing**
+> Last updated: Feb 27, 2026
+> Status: **Agent fully working end-to-end — ready for demo recording & submission**
 
 ## Context
 
@@ -17,45 +17,45 @@ This project is the **Azure Incident Response Agent** built for the **FY26 GitHu
 ## Completed Work
 
 ### 1. Project Structure (DONE)
-All 18 source files created and committed to git (`master` branch).
+All source files created and committed to git (`master` branch).
 
-### 2. Azure Infrastructure — Bicep Templates (DONE)
-- `infra/main.bicep` — Deploys Log Analytics Workspace, Application Insights, App Service Plan (F1 free), Web App, Container Apps Environment, 2 alert rules
-- `infra/main.bicepparam` — Parameters for dev environment (eastus)
-- **Validated:** `az bicep build` passes
+### 2. Azure Infrastructure — Deployed (DONE)
+- `infra/main.bicep` — Bicep template with conditional `deployCompute` parameter
+- Deployed to subscription `MCAPS-Hybrid-REQ-142061-2026-nkusakula` (f4d151f5-...)
+- Resource group: `incident-agent-rg` (eastus)
+- Resources deployed: Log Analytics Workspace + Application Insights (monitoring-only; no VM quota)
+- Workspace ID: `f4b53e48-287c-496f-994e-1c123c6fa3dd`
 
-### 3. Sample "Break Me" Flask App (DONE)
-- `src/sample_app/app.py` — 6 endpoints that generate realistic failure telemetry:
-  - `/healthy` (200 baseline), `/error` (500 with 5 error types), `/slow` (3-10s latency)
-  - `/memory` (memory leak sim), `/dependency` (downstream failures), `/intermittent` (30% fail rate)
-- `src/sample_app/generate_traffic.py` — Async traffic generator with weighted endpoint selection
-- Instrumented with `azure-monitor-opentelemetry`
+### 3. Sample "Break Me" Flask App (DONE — Running Locally)
+- `src/sample_app/app.py` — 6 endpoints generating realistic failure telemetry
+- Instrumented with `azure-monitor-opentelemetry` + explicit `FlaskInstrumentor`
+- Running locally on `localhost:8000` with App Insights connection string
+- **Telemetry verified**: 537 AppRequests, 796 AppExceptions, 4378 AppTraces ingested
 
-### 4. Agent Core (DONE)
-- `src/agent/config.py` — Dataclass config reading from env vars (AzureConfig, AgentConfig)
-- `src/agent/tools.py` — 9 Azure Monitor tools:
-  - `list_active_alerts`, `run_kql_query`, `get_exceptions`, `get_failed_requests`
-  - `get_dependency_failures`, `get_performance_overview`, `get_exception_details`
-  - `get_latency_trend`, `correlate_operation`
-- `src/agent/main.py` — CopilotClient integration, system prompt (SRE methodology), 9 `@define_tool` wrappers, session hooks (audit logging, secret redaction), interactive CLI with streaming
+### 4. Agent Core — Tested E2E (DONE)
+- `src/agent/config.py` — Loads `.env` via `python-dotenv`, dataclass config
+- `src/agent/tools.py` — 9 Azure Monitor tools, all tested against live data:
+  - KQL queries use workspace-based tables (AppRequests, AppExceptions, AppDependencies, AppTraces)
+  - Column names updated (TimeGenerated, OperationId, DurationMs, etc.)
+- `src/agent/main.py` — CopilotClient integration with SessionConfig, streaming events, audit logging
+  - Event types fixed: `tool.execution_start`, `tool.execution_complete`, `assistant.message_delta`
+  - Uses `delta_content` for streaming, `tool_name` for tool identification
 
-### 5. Challenge Artifacts (DONE)
+### 5. Agent E2E Test Results (DONE)
+- **Basic test**: Agent responds to simple prompts (confirmed SDK auth working)
+- **Single-tool test**: Agent calls `get_exceptions` and summarizes 222 unhandled exceptions + 183 URLErrors
+- **Multi-tool test**: Agent calls 3 tools simultaneously and produces a structured incident report:
+  - Correctly identifies 40.2% error rate, 537 requests, 216 failures
+  - Identifies top failing endpoints: `/error` (500), `/dependency` (502), `/intermittent` (503)
+  - Provides remediation and prevention recommendations
+
+### 6. Challenge Artifacts (DONE)
 - `AGENTS.md` — Custom instructions (investigation protocol, guardrails, output format)
 - `mcp.json` — GitHub MCP server configuration
 - `Dockerfile` — Multi-stage build with Python 3.11, Node.js, Copilot CLI
-- `.github/workflows/ci-cd.yml` — CI/CD: lint, Bicep validate, Docker build, deploy to Container Apps
-- `.env.example` — Environment variable template
+- `presentations/deck.md` — Marp-compatible 6-slide presentation deck
+- `presentations/summary.md` — 150-word submission summary
 - `README.md` + `docs/README.md` — Documentation with architecture, setup, RAI notes
-
-### 6. Dependencies (DONE)
-All Python packages installed and verified:
-- `github-copilot-sdk==0.1.25` (import as `copilot`)
-- `azure-identity`, `azure-monitor-query`, `azure-mgmt-monitor`
-- `pydantic`, `python-dotenv`
-
-### 7. Git Repository (DONE)
-- Initialized, all files committed on `master` branch
-- **NOT yet pushed to GitHub** (remote not created)
 
 ---
 
@@ -63,89 +63,21 @@ All Python packages installed and verified:
 
 ### HIGH PRIORITY — Must complete before submission
 
-#### A. Deploy Azure Infrastructure (~30 min)
+#### A. Push to GitHub (~5 min)
 ```bash
-# 1. Login to Azure
-az login
-
-# 2. Create resource group
-az group create --name incident-agent-rg --location eastus
-
-# 3. Deploy infrastructure
-az deployment group create \
-  --resource-group incident-agent-rg \
-  --template-file infra/main.bicep \
-  --parameters environment=dev
-
-# 4. Capture outputs — workspace ID, App Insights connection string, app URL
-# 5. Update .env with the deployment outputs
-```
-
-#### B. Deploy Sample App & Generate Telemetry (~20 min)
-```bash
-# Deploy Flask app to App Service
-cd src/sample_app
-az webapp up --name incident-agent-dev-app --resource-group incident-agent-rg --runtime "PYTHON:3.11"
-
-# Generate traffic for ~5 minutes to build telemetry
-pip install aiohttp
-python generate_traffic.py --url https://incident-agent-dev-app.azurewebsites.net --duration 300
-```
-
-#### C. Test Agent End-to-End (~1 hr)
-```bash
-# Ensure Copilot CLI is installed and authenticated
-copilot --version
-copilot auth login
-
-# Configure .env file with Azure resource details
-cp .env.example .env
-# Edit .env with actual values
-
-# Run agent
-cd src/agent
-python main.py
-
-# Test these interactions:
-# - "What's the current health of the application?"
-# - "Are there any active alerts?"
-# - "Investigate the recent 500 errors"
-# - "Correlate the exceptions with dependency failures"
-```
-Fix any issues discovered during testing.
-
-#### D. Create GitHub Repository & Push (~10 min)
-```bash
-# Create repo on GitHub (use gh CLI or GitHub web UI)
 gh repo create azure-incident-agent --public --source=. --remote=origin --push
-# Or if gh CLI not available:
-# git remote add origin https://github.com/YOUR_USERNAME/azure-incident-agent.git
-# git push -u origin master
 ```
 
-#### E. Record Demo Video (3 min max)
+#### B. Record Demo Video (3 min max)
 Record a screen capture showing:
-1. An Azure Monitor alert firing (or active alert in the portal)
-2. Running the agent and asking it to investigate
-3. Agent querying Application Insights, correlating signals
-4. Agent producing a diagnosis with root cause and evidence
-5. Agent creating a GitHub Issue with the investigation report
+1. Running the agent (`python main.py`)
+2. Agent querying Application Insights and correlating signals
+3. Agent producing a diagnosis with root cause and evidence
+4. (Optional) Agent creating a GitHub Issue with the investigation report
 
-Tools: OBS Studio, Windows Game Bar (Win+G), or Loom
-
-#### F. Create Presentation Deck (1-2 slides)
-Cover:
-- Problem statement (SRE triage bottleneck, MTTR impact)
-- Solution architecture diagram
-- Business value (TTD reduction from 30-90 min to 2-5 min, $150K-300K savings)
-- Live demo screenshot
-
-#### G. Write 150-Word Summary
-For the submission form. Key points:
-- What: AI agent investigating Azure production incidents
-- How: Copilot SDK + Azure Monitor + KQL + GitHub MCP
-- Impact: 85-95% reduction in time-to-diagnosis
-- Differentiator: Real Azure telemetry, end-to-end automation, production-ready
+#### C. Submit
+- Fill out the internal challenge submission form
+- Include GitHub repo URL, 150-word summary, presentation deck, video link
 
 ---
 

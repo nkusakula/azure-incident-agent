@@ -10,7 +10,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from azure.identity import DefaultAzureCredential
-from azure.monitor.query import LogsQueryClient, MetricsQueryClient, MetricsClient
+from azure.monitor.query import LogsQueryClient
 from azure.mgmt.monitor import MonitorManagementClient
 
 from config import Config
@@ -39,10 +39,8 @@ def list_active_alerts(config: Config) -> str:
     """
     try:
         client = MonitorManagementClient(_credential, config.azure.subscription_id)
-        alerts = client.alert_rules.list_by_resource_group(config.azure.resource_group)
 
-        # Also check metric alerts
-        from azure.mgmt.monitor.models import MetricAlertResource
+        # Check metric alerts
         metric_alerts = client.metric_alerts.list_by_resource_group(config.azure.resource_group)
 
         results = []
@@ -88,7 +86,8 @@ def run_kql_query(query: str, config: Config, timespan_hours: int = 6) -> str:
         if response.status.value == "Success":
             rows = []
             for table in response.tables:
-                columns = [col.name for col in table.columns]
+                # Columns may be strings or objects with .name depending on SDK version
+                columns = [col if isinstance(col, str) else col.name for col in table.columns]
                 for row in table.rows[:config.agent.max_kql_results]:
                     rows.append(dict(zip(columns, [str(v) for v in row])))
 
@@ -118,9 +117,9 @@ def get_exceptions(config: Config, timespan_hours: int = 6, top: int = 20) -> st
     Returns recent exceptions with stack traces, counts, and trends.
     """
     query = f"""
-    exceptions
-    | where timestamp > ago({timespan_hours}h)
-    | summarize count() by type, outerMessage, problemId, bin(timestamp, 15m)
+    AppExceptions
+    | where TimeGenerated > ago({timespan_hours}h)
+    | summarize count() by ExceptionType, OuterMessage, ProblemId, bin(TimeGenerated, 15m)
     | order by count_ desc
     | take {top}
     """
@@ -136,14 +135,14 @@ def get_failed_requests(config: Config, timespan_hours: int = 6, top: int = 20) 
     Returns request failures grouped by endpoint, status code, and time.
     """
     query = f"""
-    requests
-    | where timestamp > ago({timespan_hours}h)
-    | where success == false
+    AppRequests
+    | where TimeGenerated > ago({timespan_hours}h)
+    | where Success == false
     | summarize
         failure_count = count(),
-        avg_duration_ms = avg(duration),
-        p95_duration_ms = percentile(duration, 95)
-      by name, resultCode, bin(timestamp, 15m)
+        avg_duration_ms = avg(todouble(DurationMs)),
+        p95_duration_ms = percentile(todouble(DurationMs), 95)
+      by Name, ResultCode, bin(TimeGenerated, 15m)
     | order by failure_count desc
     | take {top}
     """
@@ -159,14 +158,14 @@ def get_dependency_failures(config: Config, timespan_hours: int = 6, top: int = 
     Helps identify downstream service issues causing incidents.
     """
     query = f"""
-    dependencies
-    | where timestamp > ago({timespan_hours}h)
-    | where success == false
+    AppDependencies
+    | where TimeGenerated > ago({timespan_hours}h)
+    | where Success == false
     | summarize
         failure_count = count(),
-        avg_duration_ms = avg(duration),
-        sample_data = take_any(data)
-      by type, target, name, resultCode, bin(timestamp, 15m)
+        avg_duration_ms = avg(todouble(DurationMs)),
+        sample_data = take_any(Data)
+      by DependencyType, Target, Name, ResultCode, bin(TimeGenerated, 15m)
     | order by failure_count desc
     | take {top}
     """
@@ -183,34 +182,34 @@ def get_performance_overview(config: Config, timespan_hours: int = 6) -> str:
     """
     query = f"""
     let timeRange = {timespan_hours}h;
-    let requests_summary = requests
-    | where timestamp > ago(timeRange)
+    let requests_summary = AppRequests
+    | where TimeGenerated > ago(timeRange)
     | summarize
         total_requests = count(),
-        failed_requests = countif(success == false),
-        avg_duration_ms = avg(duration),
-        p50_duration_ms = percentile(duration, 50),
-        p95_duration_ms = percentile(duration, 95),
-        p99_duration_ms = percentile(duration, 99)
+        failed_requests = countif(Success == false),
+        avg_duration_ms = avg(todouble(DurationMs)),
+        p50_duration_ms = percentile(todouble(DurationMs), 50),
+        p95_duration_ms = percentile(todouble(DurationMs), 95),
+        p99_duration_ms = percentile(todouble(DurationMs), 99)
     ;
-    let error_rate = requests
-    | where timestamp > ago(timeRange)
+    let error_rate = AppRequests
+    | where TimeGenerated > ago(timeRange)
     | summarize
-        error_rate_pct = round(100.0 * countif(success == false) / count(), 2)
+        error_rate_pct = round(100.0 * countif(Success == false) / count(), 2)
     ;
-    let top_errors = requests
-    | where timestamp > ago(timeRange)
-    | where success == false
-    | summarize count() by name, resultCode
+    let top_errors = AppRequests
+    | where TimeGenerated > ago(timeRange)
+    | where Success == false
+    | summarize count() by Name, ResultCode
     | top 5 by count_
     ;
-    let dependency_health = dependencies
-    | where timestamp > ago(timeRange)
+    let dependency_health = AppDependencies
+    | where TimeGenerated > ago(timeRange)
     | summarize
         total_calls = count(),
-        failed_calls = countif(success == false),
-        avg_duration_ms = avg(duration)
-      by target
+        failed_calls = countif(Success == false),
+        avg_duration_ms = avg(todouble(DurationMs))
+      by Target
     ;
     requests_summary
     | project
@@ -231,13 +230,13 @@ def get_exception_details(config: Config, exception_type: str = "", timespan_hou
     """
     Get detailed exception information including stack traces for a specific exception type.
     """
-    type_filter = f'| where type == "{exception_type}"' if exception_type else ""
+    type_filter = f'| where ExceptionType == "{exception_type}"' if exception_type else ""
     query = f"""
-    exceptions
-    | where timestamp > ago({timespan_hours}h)
+    AppExceptions
+    | where TimeGenerated > ago({timespan_hours}h)
     {type_filter}
-    | project timestamp, type, outerMessage, details, problemId, operation_Id
-    | order by timestamp desc
+    | project TimeGenerated, ExceptionType, OuterMessage, Details, ProblemId, OperationId
+    | order by TimeGenerated desc
     | take {top}
     """
     return run_kql_query(query, config, timespan_hours)
@@ -251,18 +250,18 @@ def get_latency_trend(config: Config, timespan_hours: int = 6, endpoint: str = "
     Get request latency trend over time, optionally filtered by endpoint.
     Useful for identifying when performance degradation started.
     """
-    name_filter = f'| where name == "{endpoint}"' if endpoint else ""
+    name_filter = f'| where Name == "{endpoint}"' if endpoint else ""
     query = f"""
-    requests
-    | where timestamp > ago({timespan_hours}h)
+    AppRequests
+    | where TimeGenerated > ago({timespan_hours}h)
     {name_filter}
     | summarize
-        avg_ms = round(avg(duration), 1),
-        p95_ms = round(percentile(duration, 95), 1),
+        avg_ms = round(avg(todouble(DurationMs)), 1),
+        p95_ms = round(percentile(todouble(DurationMs), 95), 1),
         request_count = count(),
-        error_count = countif(success == false)
-      by bin(timestamp, 5m)
-    | order by timestamp asc
+        error_count = countif(Success == false)
+      by bin(TimeGenerated, 5m)
+    | order by TimeGenerated asc
     """
     return run_kql_query(query, config, timespan_hours)
 
@@ -277,11 +276,11 @@ def correlate_operation(operation_id: str, config: Config) -> str:
     """
     query = f"""
     let opId = "{operation_id}";
-    let req = requests | where operation_Id == opId | project timestamp, name, url, resultCode, duration, success, itemType = "request";
-    let dep = dependencies | where operation_Id == opId | project timestamp, name, target = target, resultCode, duration, success, itemType = "dependency";
-    let exc = exceptions | where operation_Id == opId | project timestamp, name = type, target = outerMessage, resultCode = "", duration = 0.0, success = false, itemType = "exception";
-    let trc = traces | where operation_Id == opId | project timestamp, name = message, target = "", resultCode = severityLevel, duration = 0.0, success = true, itemType = "trace";
+    let req = AppRequests | where OperationId == opId | project TimeGenerated, Name, Url, ResultCode, DurationMs, Success, itemType = "request";
+    let dep = AppDependencies | where OperationId == opId | project TimeGenerated, Name, Target, ResultCode, DurationMs, Success, itemType = "dependency";
+    let exc = AppExceptions | where OperationId == opId | project TimeGenerated, Name = ExceptionType, Target = OuterMessage, ResultCode = "", DurationMs = "0", Success = false, itemType = "exception";
+    let trc = AppTraces | where OperationId == opId | project TimeGenerated, Name = Message, Target = "", ResultCode = SeverityLevel, DurationMs = "0", Success = true, itemType = "trace";
     union req, dep, exc, trc
-    | order by timestamp asc
+    | order by TimeGenerated asc
     """
     return run_kql_query(query, config, timespan_hours=24)
